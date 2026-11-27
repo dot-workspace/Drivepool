@@ -287,7 +287,8 @@ async function openPreview(file) {
     return;
   }
   try {
-    const response = await fetch(path, { signal: controller.signal });
+    const previewPath = file.split ? path : path.replace('/api/download/', '/api/preview/');
+    const response = await fetch(previewPath, { signal: controller.signal });
     if (!response.ok) throw new Error((await response.json()).error || 'Could not open this file.');
     const reader = response.body.getReader();
     const chunks = [];
@@ -1069,18 +1070,28 @@ function renderFiles() {
 
 byId('search').oninput = renderFiles;
 
-function sendFile(file, folder, completed, total) {
+async function sendFile(file, folder, completed, total) {
+  const params = new URLSearchParams({ name: file.name, folder, type: file.type, size: file.size });
+  const planResponse = await fetch('/api/upload-session?' + params, { method: 'POST' });
+  const plan = await planResponse.json();
+  if (!planResponse.ok) throw new Error(plan.error || 'Upload could not start.');
+  if (planResponse.status === 201) return plan;
+
+  if (plan.split) params.set('splitOnly', '1');
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/upload?' + new URLSearchParams({ name: file.name, folder, type: file.type }));
-    xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+    xhr.open(plan.split ? 'POST' : 'PUT', plan.split ? '/api/upload?' + params : plan.uploadUrl);
+    xhr.setRequestHeader('Content-Type', plan.split ? 'application/octet-stream' : plan.mime);
     xhr.responseType = 'json';
     xhr.upload.onprogress = event => {
       if (event.lengthComputable) updateUploadProgress((completed + event.loaded) / total * 100);
     };
     xhr.onload = () => {
-      if (xhr.status === 201) resolve(xhr.response);
-      else reject(new Error(xhr.response?.error || 'Upload could not complete.'));
+      if (plan.split && xhr.status === 201) return resolve(xhr.response);
+      if (!plan.split && xhr.status >= 200 && xhr.status < 300 && xhr.response?.id) {
+        return resolve({ id: xhr.response.id, account: plan.account });
+      }
+      reject(new Error(xhr.response?.error?.message || xhr.response?.error || 'Upload could not complete.'));
     };
     xhr.onerror = () => reject(new Error('Connection lost. Refresh to check your files before retrying.'));
     xhr.send(file);

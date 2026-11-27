@@ -138,7 +138,9 @@ async function upload(req, res, url, user, connections) {
   const mime = /^[a-z0-9][a-z0-9.+-]*\/[a-z0-9][a-z0-9.+-]*$/i.test(type) &&
     !type.toLowerCase().startsWith('application/vnd.google-apps.')
     ? type : 'application/octet-stream';
-  const size = Number(req.headers['content-length']);
+  const direct = url.pathname === '/api/upload-session';
+  const lengthHeader = direct ? url.searchParams.get('size') : req.headers['content-length'];
+  const size = lengthHeader == null || lengthHeader === '' ? NaN : Number(lengthHeader);
   if (!name || name.length > 255 || /[\x00-\x1f\x7f]/.test(name) ||
       !Number.isSafeInteger(size) || size < 0) fail(400, 'A valid file name and size are required.');
 
@@ -162,6 +164,21 @@ async function upload(req, res, url, user, connections) {
     if (!remaining) break;
   }
   if (remaining) fail(409, 'The connected Drives do not have enough available space for this file.');
+
+  if (direct) {
+    if (plan.length > 1) return json(res, 200, { split: true });
+    const [{ connection, token }] = plan;
+    const metadata = { name, appProperties: properties(user), ...(folder && { description: 'Drivepool folder: ' + folder }) };
+    if (size === 0) {
+      const file = await uploadDriveFile(token, metadata, mime, size);
+      return json(res, 201, { id: file.id, account: connection.email });
+    }
+    const uploadUrl = await startDriveUpload(token, metadata, mime, size, undefined, origin);
+    return json(res, 200, { uploadUrl, mime, account: connection.email });
+  }
+  if (url.searchParams.has('splitOnly') && plan.length === 1) {
+    fail(409, 'Available Drive space changed. Retry to start a direct upload.');
+  }
 
   for (const { connection, length } of plan) {
     pending.set(connection.subject, (pending.get(connection.subject) || 0) + length);
@@ -233,18 +250,24 @@ async function upload(req, res, url, user, connections) {
   }
 }
 
-async function uploadDriveFile(token, metadata, mime, size, body, signal) {
+async function startDriveUpload(token, metadata, mime, size, signal, browserOrigin) {
   const start = await google('https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,size,md5Checksum', {
     method: 'POST', signal,
     headers: {
       Authorization: 'Bearer ' + token, 'Content-Type': 'application/json',
-      'X-Upload-Content-Length': String(size), 'X-Upload-Content-Type': mime
+      'X-Upload-Content-Length': String(size), 'X-Upload-Content-Type': mime,
+      ...(browserOrigin && { Origin: browserOrigin })
     },
     body: JSON.stringify(metadata)
   });
   if (!start.ok || !start.headers.get('location')) fail(502, 'Google could not start the upload.');
   const destination = new URL(start.headers.get('location'));
   if (destination.origin !== 'https://www.googleapis.com') fail(502, 'Unexpected Drive upload location.');
+  return destination.href;
+}
+
+async function uploadDriveFile(token, metadata, mime, size, body, signal) {
+  const destination = await startDriveUpload(token, metadata, mime, size, signal);
   const finish = await google(destination, {
     method: 'PUT', signal, duplex: 'half',
     headers: { 'Content-Length': String(size), 'Content-Type': mime },
@@ -628,7 +651,7 @@ createServer({ requestTimeout: 60 * 60 * 1000 }, async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; img-src 'self' blob:; media-src 'self' blob:; frame-src 'self' blob: https://drive.google.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; connect-src 'self' https://www.googleapis.com; img-src 'self' blob:; media-src 'self' blob:; frame-src 'self' blob: https://drive.google.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   try {
     const url = new URL(req.url, origin);
     const path = url.pathname;
@@ -776,20 +799,22 @@ createServer({ requestTimeout: 60 * 60 * 1000 }, async (req, res) => {
     if (path === '/api/download-zip' && req.method === 'POST') {
       return await downloadArchive(req, res, user, connections);
     }
-    if (path === '/api/upload' && req.method === 'POST') return await upload(req, res, url, user, connections);
+    if ((path === '/api/upload' || path === '/api/upload-session') && req.method === 'POST') {
+      return await upload(req, res, url, user, connections);
+    }
     const actionMatch = path.match(/^\/api\/file-action\/([\w-]+)\/([\w-]+)$/);
     if (actionMatch && req.method === 'POST') {
       return await fileAction(req, res, user, connections, actionMatch[1], actionMatch[2]);
     }
     const splitDownload = path.match(/^\/api\/split-download\/([\w-]+)$/);
     if (splitDownload && req.method === 'GET') return await downloadSplit(res, splitDownload[1], user, connections);
-    const match = path.match(/^\/api\/(download|thumbnail)\/([\w-]+)\/([\w-]+)$/);
+    const match = path.match(/^\/api\/(download|preview|thumbnail)\/([\w-]+)\/([\w-]+)$/);
     if (match && req.method === 'GET') {
       const connection = connections.find(account => account.id === match[2]);
       if (!connection) fail(404, 'File not found.');
       const headers = { Authorization: 'Bearer ' + await access(connection) };
       const target = driveApi + '/files/' + match[3];
-      const info = await google(target + '?fields=name,appProperties,trashed,thumbnailLink', { headers });
+      const info = await google(target + '?fields=name,appProperties,trashed,thumbnailLink,webContentLink', { headers });
       if (!info.ok) fail(404, 'File not available.');
       const file = await info.json();
       if (file.trashed || file.appProperties?.drivepoolOwner !== user) fail(404, 'File not found.');
@@ -806,6 +831,16 @@ createServer({ requestTimeout: 60 * 60 * 1000 }, async (req, res) => {
         }
         res.writeHead(200, { 'Content-Type': contentType });
         return await pipeline(Readable.fromWeb(preview.body), res);
+      }
+      if (match[1] === 'download') {
+        if (!file.webContentLink) fail(404, 'Google Drive download link unavailable.');
+        const destination = new URL(file.webContentLink);
+        if (destination.origin !== 'https://drive.google.com' &&
+            destination.origin !== 'https://drive.usercontent.google.com') {
+          fail(502, 'Unexpected Google Drive download link.');
+        }
+        destination.searchParams.set('authuser', connection.email);
+        return redirect(res, destination.href);
       }
       const controller = new AbortController();
       res.once('close', () => controller.abort());
