@@ -50,4 +50,11 @@ CREATE TABLE IF NOT EXISTS drivepool.folders (
 );
 ALTER TABLE drivepool.folders ENABLE ROW LEVEL SECURITY;
 
+CREATE TABLE IF NOT EXISTS drivepool.dot_links (
+  dot_user_id text PRIMARY KEY,
+  user_id text NOT NULL,
+  email text NOT NULL
+);
+ALTER TABLE drivepool.dot_links ENABLE ROW LEVEL SECURITY;
+
 COMMIT;

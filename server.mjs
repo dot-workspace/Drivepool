@@ -637,6 +637,7 @@ const assets = new Map([
   ['/favicon.png', ['favicon.png', 'image/png']],
   ['/fonts/google-sans-v1.woff2', ['fonts/google-sans-v1.woff2', 'font/woff2']],
   ['/app.js', ['app.js', 'text/javascript']],
+  ['/dot-widgets.js', ['dot-widgets.js', 'text/javascript']],
   ['/style.css', ['style.css', 'text/css']],
   ['/landing.css', ['landing.css', 'text/css']],
   ['/landing-workspace.jpg', ['landing-workspace.jpg', 'image/jpeg']],
@@ -647,11 +648,29 @@ const assets = new Map([
   ['/icon-512.png', ['icon-512.png', 'image/png']]
 ].map(([route, [file, type]]) => [route, [readFileSync(new URL('./public/' + file, import.meta.url)), type]]));
 
+const dotAuthOrigin = new URL(process.env.DOT_AUTH_ORIGIN || 'https://dobal.vercel.app').origin;
+
+async function verifyDotIdToken(accessToken) {
+  if (typeof accessToken !== 'string' || accessToken.length < 20 || accessToken.length > 8192) {
+    fail(400, 'Invalid Dot ID token.');
+  }
+  const response = await fetch(dotAuthOrigin + '/api/dot-id/apps', {
+    method: 'GET',
+    headers: { Authorization: 'Bearer ' + accessToken, Origin: origin },
+    redirect: 'error',
+    signal: AbortSignal.timeout(12000)
+  });
+  if (!response.ok) fail(401, 'Dot ID session could not be verified.');
+  const payload = await response.json().catch(() => null);
+  if (!payload?.user?.id) fail(401, 'Dot ID user identity unavailable.');
+  return { id: String(payload.user.id), email: String(payload.user.email || '') };
+}
+
 createServer({ requestTimeout: 60 * 60 * 1000 }, async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Referrer-Policy', 'same-origin');
   res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('Content-Security-Policy', "default-src 'self'; connect-src 'self' https://www.googleapis.com; img-src 'self' blob:; media-src 'self' blob:; frame-src 'self' blob: https://drive.google.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+  res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' https://www.googleapis.com https://dobal.vercel.app; img-src 'self' blob: https://dotworkspace.vercel.app; media-src 'self' blob:; frame-src 'self' blob: https://drive.google.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
   try {
     const url = new URL(req.url, origin);
     const path = url.pathname;
@@ -695,6 +714,17 @@ createServer({ requestTimeout: 60 * 60 * 1000 }, async (req, res) => {
     const current = await session(req);
     if (path === '/api/session' && req.method === 'GET') {
       return json(res, 200, { signedIn: Boolean(current?.user_id), configured });
+    }
+    if (path === '/api/dot-id/session' && req.method === 'POST') {
+      let body;
+      try { body = JSON.parse(await requestText(req, 16384)); } catch { fail(400, 'Invalid Dot ID request.'); }
+      const dotUser = await verifyDotIdToken(body?.accessToken);
+      const [linked] = await query('SELECT user_id FROM @dot_links WHERE dot_user_id=?', dotUser.id);
+      if (!linked?.user_id) return json(res, 200, { linked: false, signedIn: Boolean(current?.user_id) });
+      if (current?.user_id !== linked.user_id) {
+        await newSession(res, linked.user_id, current?.id || null);
+      }
+      return json(res, 200, { linked: true, signedIn: true });
     }
     if (!configured) fail(503, 'Google OAuth is not configured. See the setup guide.');
     if (path === '/oauth/start' && req.method === 'POST') {
@@ -752,6 +782,15 @@ createServer({ requestTimeout: 60 * 60 * 1000 }, async (req, res) => {
       await query('DELETE FROM @sessions WHERE id=?', current.id);
       res.setHeader('Set-Cookie', 'dp_session=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0' + (secure ? '; Secure' : ''));
       return redirect(res, '/');
+    }
+    if (path === '/api/dot-id/link' && req.method === 'POST') {
+      let body;
+      try { body = JSON.parse(await requestText(req, 16384)); } catch { fail(400, 'Invalid Dot ID request.'); }
+      const dotUser = await verifyDotIdToken(body?.accessToken);
+      await query(`INSERT INTO @dot_links (dot_user_id,user_id,email) VALUES (?,?,?)
+        ON CONFLICT(dot_user_id) DO UPDATE SET user_id=excluded.user_id,email=excluded.email`,
+        dotUser.id, user, dotUser.email);
+      return json(res, 200, { linked: true, email: dotUser.email });
     }
     const connections = await query('SELECT * FROM @drives WHERE user_id=? ORDER BY rowid', user);
     if (path === '/api/folder-paths' && req.method === 'POST') {

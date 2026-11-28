@@ -1042,3 +1042,7 @@ button:hover:not(:disabled), .download:hover { background-color: var(--tile); bo
   #folders[data-view="list"] .folder-owner { display: flex; align-items: center; gap: 7px; min-width: 0; }
   #folders[data-view="list"] .folder-owner .owner-initial { flex-basis: 19px; height: 19px; font-size: .7rem; }
 }
+
+.dot-nav-group { display: inline-flex; align-items: center; gap: 8px; flex-shrink: 0; }
+#dot-id-btn { font-size: .84rem; padding: 8px 12px; border-radius: 999px; white-space: nowrap; }
+#dot-id-btn[data-connected="1"] { background: var(--highlight); border-color: var(--highlight-line); color: var(--accent); }

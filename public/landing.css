@@ -75,3 +75,8 @@ body.landing-ready { background:#fff; color:#202124; }
 @media(prefers-reduced-motion:reduce) { .landing *, .landing-ready .lp-header-cta { transition:none!important; scroll-behavior:auto!important; } }
 
 .lp-bar .lp-bar-personal { width:80%; }.lp-bar .lp-bar-work { width:67%; }
+
+.landing-ready .dot-nav-group { gap: 8px; }
+.landing-ready #dot-id-btn { border-radius: 100px; padding: 10px 16px; min-height: 42px; font-size: 13px; border: 1px solid #dadce0; background: #fff; color: #202124; }
+.landing-ready #dot-id-btn:hover { background: #f5f9ff; border-color: #c2d7fa; color: #1967d2; }
+.landing-ready #dot-id-btn[data-connected="1"] { background: #e8f0fe; border-color: #c2d7fa; color: #1967d2; }

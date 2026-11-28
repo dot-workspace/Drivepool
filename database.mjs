@@ -57,6 +57,9 @@ export async function openDatabase(url) {
       id TEXT PRIMARY KEY, user_id TEXT NOT NULL, subject TEXT NOT NULL, email TEXT NOT NULL,
       token TEXT NOT NULL, UNIQUE(user_id, subject)
     );
+    CREATE TABLE IF NOT EXISTS dot_links (
+      dot_user_id TEXT PRIMARY KEY, user_id TEXT NOT NULL, email TEXT NOT NULL
+    );
   `);
   return (sql, ...parameters) => sqlite.prepare(sql.replaceAll('@', '')).all(...parameters);
 }

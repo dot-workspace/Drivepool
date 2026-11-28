@@ -1,3 +1,8 @@
+import { defineAppSwitcher, defineAskDobal, createDotIdClient } from '/dot-widgets.js?v=1';
+
+defineAppSwitcher();
+defineAskDobal();
+
 const byId = id => document.getElementById(id);
 const themeSelect = byId('theme-select');
 const themeColor = document.querySelector('meta[name="theme-color"]');
@@ -1345,7 +1350,87 @@ install.onclick = async () => {
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 
 try {
-  const { configured, signedIn } = await read('/api/session');
+  const dotClient = createDotIdClient({ appId: 'drivepool' });
+  const dotBtn = byId('dot-id-btn');
+  const dotSwitcher = byId('dot-switcher');
+  const dotAsk = byId('dot-ask');
+
+  const syncDotUi = (dotSession) => {
+    const apps = dotSession?.apps || [];
+    if (dotSwitcher) dotSwitcher.apps = apps;
+    if (dotBtn) {
+      if (dotSession?.user) {
+        dotBtn.textContent = 'Dot ID ✓';
+        dotBtn.title = `Signed in as ${dotSession.user.email} — click to disconnect Dot ID`;
+        dotBtn.dataset.connected = '1';
+      } else {
+        dotBtn.textContent = 'Connect Dot ID';
+        dotBtn.title = 'Sign in with Dot ID to link Drivepool with your Dot Workspace apps';
+        delete dotBtn.dataset.connected;
+      }
+    }
+  };
+
+  if (dotAsk) {
+    dotAsk.getContext = () => {
+      const signed = document.body.classList.contains('signed-in');
+      if (!signed) {
+        return 'User is on the Drivepool landing page (not signed into Google Drive yet).';
+      }
+      const totalFree = byId('free')?.textContent || 'unknown';
+      const driveCount = byId('count')?.textContent || '0';
+      const capacity = byId('storage-capacity')?.textContent || '';
+      const folderLabel = typeof currentFolder === 'string' && currentFolder ? currentFolder : 'Root';
+      const sampleNames = files.slice(0, 15).map(f => f.name).filter(Boolean).join(', ');
+      return [
+        `Signed-in Drivepool workspace.`,
+        `Connected Google Drives: ${driveCount}. Free space: ${totalFree}. ${capacity}.`,
+        `Current view: ${showingBin ? 'Trash' : 'My files'}, folder: ${folderLabel}.`,
+        `Total files indexed: ${files.length}, saved folders: ${savedFolders.length}.`,
+        sampleNames ? `Recent files: ${sampleNames}` : 'No files uploaded yet.'
+      ].join(' ');
+    };
+  }
+
+  syncDotUi(dotClient.getSession());
+  dotClient.onAuthChange(syncDotUi);
+  if (dotBtn) {
+    dotBtn.onclick = () => {
+      if (dotClient.getSession()) dotClient.signOut();
+      else dotClient.signIn({ returnTo: window.location.href });
+    };
+  }
+
+  const dotSession = await dotClient.consumeCallback();
+  syncDotUi(dotSession);
+
+  let { configured, signedIn } = await read('/api/session');
+
+  if (dotSession?.accessToken) {
+    try {
+      if (signedIn) {
+        await read('/api/dot-id/link', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accessToken: dotSession.accessToken })
+        });
+      } else {
+        const linked = await read('/api/dot-id/session', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ accessToken: dotSession.accessToken })
+        });
+        if (linked?.signedIn) {
+          signedIn = true;
+        } else if (dotSession.user?.email) {
+          message(`Dot ID connected (${dotSession.user.email}). Connect Google Drive once to link your Drivepool workspace.`);
+        }
+      }
+    } catch {
+      // Non-blocking: Drivepool works normally even if Dot ID server is temporarily unreachable
+    }
+  }
+
   const connect = byId('connect');
   connect.disabled = !configured;
   const landingButtons = document.querySelectorAll('[data-landing-connect]');
