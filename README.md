@@ -114,3 +114,5 @@ Render Free may sleep when idle, and transfers count toward hosting limits. Keep
 ## Current status
 
 Two real Google accounts and a file upload/download were verified locally. The hosted deployment and public Google sign-in are the next verification steps.
+
+The [production site](https://drivepool-3s9r.onrender.com/) builds from `main` in [`dot-workspace/Drivepool`](https://github.com/dot-workspace/Drivepool) via Render.
